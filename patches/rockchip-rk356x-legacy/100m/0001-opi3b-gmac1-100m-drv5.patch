@@ -1,0 +1,63 @@
+From: Orange Pi 3B Ethernet Fix <noreply@localhost>
+Subject: [PATCH] arm64: dts: rockchip: orangepi-3b: raise gmac1 TX drive strength to level 5 and cap speed to 100Mbps
+
+On Orange Pi 3B v1.1.1 (RK3566 + YT8531C), the default RGMII TX pin drive
+strengths (level 1/2) are insufficient to transmit frames reliably. Raising
+all 6 GMAC1 TX pins (TXD0..3, TXCLK, TXEN) to pcfg_pull_none_drv_level_5
+(GRF 0x3f) and capping max-speed to 100Mbps yields 0% packet loss and zero
+CRC errors at 100Mbps/Full while keeping standard auto-negotiation enabled.
+
+---
+ arch/arm64/boot/dts/rockchip/rk3566-orangepi-3b.dts | 31 +++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/rockchip/rk3566-orangepi-3b.dts b/arch/arm64/boot/dts/rockchip/rk3566-orangepi-3b.dts
+index 111111111111..222222222222 100644
+--- a/arch/arm64/boot/dts/rockchip/rk3566-orangepi-3b.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3566-orangepi-3b.dts
+@@ -1030,7 +1030,8 @@
+ 
+ 	tx_delay = <0x30>;
+ 	rx_delay = <0x10>;
++	max-speed = <100>;
+ 
+ 	phy-handle = <&rgmii_phy0>;
+ 	status = "okay";
+ };
+@@ -1248,4 +1249,34 @@
+ 			};
+ 		};
+ 	};
+ };
++
++&gmac1m0_tx_bus2 {
++	rockchip,pins =
++		/* gmac1_txd0m0 */
++		<3 RK_PB5 3 &pcfg_pull_none_drv_level_5>,
++		/* gmac1_txd1m0 */
++		<3 RK_PB6 3 &pcfg_pull_none_drv_level_5>,
++		/* gmac1_txenm0 */
++		<3 RK_PB7 3 &pcfg_pull_none_drv_level_5>;
++};
++
++&gmac1m0_rgmii_clk {
++	rockchip,pins =
++		/* gmac1_rxclkm0 */
++		<3 RK_PA7 3 &pcfg_pull_none>,
++		/* gmac1_txclkm0 */
++		<3 RK_PA6 3 &pcfg_pull_none_drv_level_5>;
++};
++
++&gmac1m0_rgmii_bus {
++	rockchip,pins =
++		/* gmac1_rxd2m0 */
++		<3 RK_PA4 3 &pcfg_pull_none>,
++		/* gmac1_rxd3m0 */
++		<3 RK_PA5 3 &pcfg_pull_none>,
++		/* gmac1_txd2m0 */
++		<3 RK_PA2 3 &pcfg_pull_none_drv_level_5>,
++		/* gmac1_txd3m0 */
++		<3 RK_PA3 3 &pcfg_pull_none_drv_level_5>;
++};
+-- 
+2.34.1

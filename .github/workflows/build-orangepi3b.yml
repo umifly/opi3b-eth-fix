@@ -1,0 +1,318 @@
+name: Build Orange Pi 3B Official Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "内核分支 (legacy=5.10 官方 1.0.8 / current=6.6)"
+        required: true
+        default: "legacy"
+        type: choice
+        options:
+          - legacy
+          - current
+      release:
+        description: "系统发行版"
+        required: true
+        default: "bookworm"
+        type: choice
+        options:
+          - bookworm
+          - jammy
+          - bullseye
+      build_opt:
+        description: "构建目标 (image=完整固件 / kernel=仅内核与 DTB 包)"
+        required: true
+        default: "image"
+        type: choice
+        options:
+          - image
+          - kernel
+      variants:
+        description: "镜像版本 (both=并行构建 Server + XFCE 桌面版，仅 build_opt=image 时生效)"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - server
+          - xfce
+      eth_patch_mode:
+        description: "网口补丁模式 (100m=实测0丢包推荐 / 1000m-tuned=社区千兆调参 / none=原版对照)"
+        required: true
+        default: "100m"
+        type: choice
+        options:
+          - 100m
+          - 1000m-tuned
+          - none
+      download_mirror:
+        description: "软件源镜像 (海外 Runner 推荐 official)"
+        required: true
+        default: "official"
+        type: choice
+        options:
+          - official
+          - china
+      publish_release:
+        description: "构建完成后自动发布到 GitHub Releases"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: opi3b-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+    steps:
+      - name: Compute Matrix and Release Tag
+        id: plan
+        env:
+          BUILD_OPT: ${{ inputs.build_opt }}
+          VARIANTS: ${{ inputs.variants }}
+          BRANCH: ${{ inputs.branch }}
+          RELEASE: ${{ inputs.release }}
+          ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [[ "$BUILD_OPT" == "kernel" ]]; then
+            MATRIX='["kernel"]'
+          else
+            case "$VARIANTS" in
+              both)   MATRIX='["server","xfce"]' ;;
+              server) MATRIX='["server"]' ;;
+              xfce)   MATRIX='["xfce"]' ;;
+              *)      echo "Unsupported variants: $VARIANTS" >&2; exit 1 ;;
+            esac
+          fi
+          DATE_STR="$(date -u +%Y%m%d)"
+          TAG="opi3b-${BRANCH}-${RELEASE}-${ETH_PATCH_MODE}-${DATE_STR}-r${RUN_NUMBER}"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Planned matrix=${MATRIX}, release_tag=${TAG}"
+
+  build:
+    name: Build (${{ matrix.variant }})
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout Patches Repository
+        uses: actions/checkout@v4
+
+      - name: Free Runner Disk Space
+        run: |
+          echo "=== Disk usage BEFORE cleanup ==="
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /var/lib/docker
+          sudo apt-get clean
+          echo "=== Disk usage AFTER cleanup ==="
+          df -h
+
+      - name: Install Base Verification Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends device-tree-compiler git ca-certificates
+
+      - name: Clone Upstream orangepi-build (next)
+        run: |
+          git clone -b next --depth=1 https://github.com/orangepi-xunlong/orangepi-build.git "$RUNNER_TEMP/orangepi-build"
+          touch "$RUNNER_TEMP/orangepi-build/.ignore_changes"
+
+      - name: Inject GMAC1 Kernel DTS Patch
+        env:
+          BRANCH: ${{ inputs.branch }}
+          ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
+        run: |
+          if [[ "$ETH_PATCH_MODE" == "none" ]]; then
+            echo "eth_patch_mode=none: skipping kernel DTS patch injection."
+            exit 0
+          fi
+          SRC_DIR="patches/rockchip-rk356x-${BRANCH}/${ETH_PATCH_MODE}"
+          DST_DIR="$RUNNER_TEMP/orangepi-build/userpatches/kernel/rockchip-rk356x-${BRANCH}/board_orangepi3b"
+          if [[ ! -d "$SRC_DIR" ]]; then
+            echo "Patch directory not found: $SRC_DIR" >&2
+            exit 1
+          fi
+          mkdir -p "$DST_DIR"
+          cp -v "$SRC_DIR"/*.patch "$DST_DIR/"
+          ls -la "$DST_DIR"
+
+      - name: Build Official Orange Pi 3B Firmware
+        env:
+          BRANCH: ${{ inputs.branch }}
+          RELEASE: ${{ inputs.release }}
+          VARIANT: ${{ matrix.variant }}
+          DOWNLOAD_MIRROR: ${{ inputs.download_mirror }}
+        run: |
+          cd "$RUNNER_TEMP/orangepi-build"
+
+          COMMON_ARGS=(
+            BOARD=orangepi3b
+            BRANCH="${BRANCH}"
+            RELEASE="${RELEASE}"
+            KERNEL_CONFIGURE=no
+            DOWNLOAD_MIRROR="${DOWNLOAD_MIRROR}"
+            IGNORE_UPDATES=yes
+          )
+
+          if [[ "$VARIANT" == "kernel" ]]; then
+            sudo ./build.sh "${COMMON_ARGS[@]}" \
+              BUILD_OPT=kernel
+          elif [[ "$VARIANT" == "server" ]]; then
+            sudo ./build.sh "${COMMON_ARGS[@]}" \
+              BUILD_OPT=image \
+              BUILD_MINIMAL=no \
+              BUILD_DESKTOP=no \
+              COMPRESS_OUTPUTIMAGE="sha,xz"
+          elif [[ "$VARIANT" == "xfce" ]]; then
+            sudo ./build.sh "${COMMON_ARGS[@]}" \
+              BUILD_OPT=image \
+              BUILD_MINIMAL=no \
+              BUILD_DESKTOP=yes \
+              DESKTOP_ENVIRONMENT=xfce \
+              DESKTOP_ENVIRONMENT_CONFIG_NAME=config_base \
+              DESKTOP_APPGROUPS_SELECTED="" \
+              DESKTOP_APT_FLAGS_SELECTED="" \
+              COMPRESS_OUTPUTIMAGE="sha,xz"
+          else
+            echo "Unknown variant: $VARIANT" >&2
+            exit 1
+          fi
+
+      - name: Verify Compiled rk3566-orangepi-3b.dtb
+        env:
+          ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
+        run: |
+          DTB_DEB="$(find "$RUNNER_TEMP/orangepi-build/output/debs" -maxdepth 2 -name 'linux-dtb-*.deb' | head -n 1 || true)"
+          if [[ -z "$DTB_DEB" ]]; then
+            echo "错误：未在 output/debs 中找到 linux-dtb-*.deb" >&2
+            find "$RUNNER_TEMP/orangepi-build/output" -maxdepth 3 -ls || true
+            exit 1
+          fi
+          bash scripts/verify-dtb.sh "$DTB_DEB" "$ETH_PATCH_MODE"
+
+      - name: Stage Artifacts
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          OUT="$RUNNER_TEMP/staged-${VARIANT}"
+          mkdir -p "$OUT"
+          if [[ "$VARIANT" == "kernel" ]]; then
+            find "$RUNNER_TEMP/orangepi-build/output/debs" -maxdepth 2 -name 'linux-*.deb' -exec cp -v {} "$OUT/" \;
+          else
+            find "$RUNNER_TEMP/orangepi-build/output/images" -maxdepth 2 \( -name '*.img.xz' -o -name '*.img.xz.sha' -o -name '*.img.gz' -o -name '*.img.gz.sha' \) -exec cp -v {} "$OUT/" \;
+            find "$RUNNER_TEMP/orangepi-build/output/debs" -maxdepth 2 -name 'linux-dtb-*.deb' -exec cp -v {} "$OUT/" \;
+          fi
+          ls -lh "$OUT"
+          if [[ -z "$(ls -A "$OUT")" ]]; then
+            echo "错误：未收集到任何构建产物！" >&2
+            exit 1
+          fi
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: opi3b-${{ inputs.branch }}-${{ inputs.release }}-${{ inputs.eth_patch_mode }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/staged-${{ matrix.variant }}/*
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download All Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Checksums and Release Notes
+        env:
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          BRANCH: ${{ inputs.branch }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_OPT: ${{ inputs.build_opt }}
+          VARIANTS: ${{ inputs.variants }}
+          ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
+        run: |
+          cd release-assets
+          # 校验单个文件不超过 GitHub Releases 2GiB 上限
+          for f in *; do
+            size_bytes="$(stat -c%s "$f")"
+            if (( size_bytes >= 2147483648 )); then
+              echo "错误：$f 体积 ${size_bytes} 字节超过 GitHub Releases 单文件 2GiB 限制" >&2
+              exit 1
+            fi
+          done
+
+          sha256sum *.img.* *.deb 2>/dev/null > SHA256SUMS.txt || sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+          cat > ../RELEASE_NOTES.md <<EOF
+          ## Orange Pi 3B 官方固件构建（含 GMAC1 网口补丁）
+
+          - **Release Tag**: \`${TAG}\`
+          - **上游构建仓库**: \`orangepi-xunlong/orangepi-build\` (\`next\` 分支)
+          - **内核分支**: \`${BRANCH}\` (\`legacy\`=5.10 / \`current\`=6.6)
+          - **发行版**: \`${RELEASE}\`
+          - **构建类型**: \`${BUILD_OPT}\` (variants: \`${VARIANTS}\`)
+          - **网口补丁模式**: \`${ETH_PATCH_MODE}\`
+            - \`100m\`: 6 根 GMAC1 TX 引脚 \`pcfg_pull_none_drv_level_5\` (GRF \`0x3f\`) + \`max-speed = <100>\`（实测 100Mbps/Full 零丢包）
+            - \`1000m-tuned\`: 6 根 GMAC1 TX 引脚 \`pcfg_pull_none_drv_level_5\` + \`tx_delay=0x49\` / \`rx_delay=0x00\`
+            - \`none\`: 原版对照（无补丁）
+          - **DTB 自动校验**: 已通过 \`scripts/verify-dtb.sh\` 反编译校验。
+
+          ### 产物清单与 SHA256
+          \`\`\`text
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+
+          ### 刷机后快速验证命令
+          \`\`\`bash
+          # 查看链路速率、双工与 IP
+          cat /sys/devices/platform/fe010000.ethernet/net/*/speed
+          ip -br addr
+
+          # 查看内核网口建链日志
+          dmesg | grep -iE 'fe010000|Link is '
+          \`\`\`
+          EOF
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          BRANCH: ${{ inputs.branch }}
+          RELEASE: ${{ inputs.release }}
+          ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
+        run: |
+          gh release create "$TAG" release-assets/* \
+            --title "Orange Pi 3B (${BRANCH}/${RELEASE}, eth=${ETH_PATCH_MODE}) ${TAG}" \
+            --notes-file RELEASE_NOTES.md
