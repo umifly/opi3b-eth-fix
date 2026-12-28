@@ -176,7 +176,6 @@ jobs:
             RELEASE="${RELEASE}"
             KERNEL_CONFIGURE=no
             DOWNLOAD_MIRROR="${DOWNLOAD_MIRROR}"
-            IGNORE_UPDATES=yes
           )
 
           if [[ "$VARIANT" == "kernel" ]]; then
