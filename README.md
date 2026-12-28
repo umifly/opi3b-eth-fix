@@ -8,8 +8,8 @@
 面向 **Orange Pi 3B v1.1.1（RK3566 + YT8531C）** 的有线网口（GMAC1 / RGMII）修复方案与自动化固件构建仓库。
 
 提供两种使用方式：
-- **预打补丁官方固件（GitHub Actions 自动构建 & Releases 发布）**：基于上游 `orangepi-xunlong/orangepi-build`（`next` 分支，对应官方 `1.0.8`），在内核编译阶段原生打入设备树（DTS）补丁，一次并行产出 **Server 无桌面版** 与 **XFCE 桌面版**，刷机即用，无需额外用户态常驻脚本。
-- **现成系统一键热修复脚本（`opi3b-eth-100m-fix.sh`）**：无需重刷镜像，可在已安装的官方 `1.0.2` / `1.0.8` 或 Armbian 系统中直接修复并持久化，同时内置只读状态诊断与一键卸载。
+- **预打补丁官方固件（GitHub Actions 自动构建 & Releases 发布）**：基于上游 `orangepi-xunlong/orangepi-build`（官方分支），在内核编译阶段原生打入设备树（DTS）补丁，一次并行产出 **Server 无桌面版** 与 **XFCE 桌面版**，刷机即用，无需额外用户态常驻脚本。
+- **现成系统一键热修复脚本（`opi3b-eth-100m-fix.sh`）**：无需重刷镜像，可在已安装的官方镜像 或 Armbian 系统中直接修复并持久化，同时内置只读状态诊断与一键卸载。
 
 > [!WARNING]
 > **仅适用于 Orange Pi 3B `v1.1` / `v1.1.1`（3.3V PHY）硬件版本！**  
@@ -19,7 +19,7 @@
 
 ## 问题背景与实测定位
 
-部分 **Orange Pi 3B v1.1.1** 板卡在刷入官方 `1.0.2` / `1.0.8`（5.10）或 Armbian `vendor 6.1` 等默认镜像后，会出现典型症状：**插上网线后网口灯正常亮起、`Link is Up` 协商成功，但 DHCP 反复超时、无法获取 IPv4 地址、ARP/Ping 全部无回应。**
+部分 **Orange Pi 3B v1.1.1** 板卡在刷入官方或 Armbian `vendor 6.1` 等默认镜像后，会出现典型症状：**插上网线后网口灯正常亮起、`Link is Up` 协商成功，但 DHCP 反复超时、无法获取 IPv4 地址、ARP/Ping 全部无回应。**
 
 实测定位结果如下：
 - **RX 方向正常**：千兆下由局域网主机连发 `200 × 1400B` UDP 大包，板卡硬件计数全部无误接收，新增 `mmc_rx_crc_error = 0`、`GBSR idle_err = 0`。
@@ -159,13 +159,13 @@ ping -c 100 -i 0.01 -s 1472 192.168.1.1
 <details>
 <summary><strong>Q1: 为什么有些 v1.1.1 板卡在 1000m-tuned 模式下仍然丢包？</strong></summary>
 
-在实测中，部分 `v1.1.1` 板卡即使将 6 根 TX 引脚拉满至硬件上限 `0x3f`（`drv_level_5`）并遍历 `tx_delay` / `rx_delay` 窗口，在 125MHz（千兆）下仍会丢包，而在 25MHz（百兆）下可稳定达到 0% 丢包。这通常与单板 `VCCIO6` / `3.3V` 供电余量、外部 5V 电源纹波或批次阻容一致性有关。建议先更换足功率 5V 电源测试；若仍丢包，直接选用默认的 `100m` 模式即可稳定使用，或在保修期内联系售后检测。
+在实测中，部分 `v1.1.1` 板卡即使将 6 根 TX 引脚拉满至硬件上限 `0x3f`（`drv_level_5`）并遍历 `tx_delay` / `rx_delay` 窗口，在 125MHz（千兆）下仍会丢包，而在 25MHz（百兆）下可稳定达到 0% 丢包。这通常与单板 `VCCIO6` / `3.3V` 供电余量、外部 5V 电源纹波或批次阻容一致性有关。建议先更换足功率 5V 电源测试；若仍丢包，直接选用默认的 `100m` 模式即可稳定使用。
 </details>
 
 <details>
 <summary><strong>Q2: 为什么工作流固定使用 ubuntu-22.04 Runner 而不是 ubuntu-latest？</strong></summary>
 
-上游 `orangepi-xunlong/orangepi-build` 的宿主机依赖脚本（`scripts/general.sh`）目前仍声明安装 `python2` 与 `libpython2.7-dev`，而 `ubuntu-24.04` 官方软件源已移除相关软件包。固定使用 `ubuntu-22.04` 可保证上游构建脚本零报错通过。
+上游 `orangepi-xunlong/orangepi-build` 的宿主机依赖脚本（`scripts/general.sh`）目前仍声明安装 `python2` 与 `libpython2.7-dev`，而 `ubuntu-24.04` 官方软件源已移除相关软件包。固定使用 `ubuntu-22.04` 可保证上游构建脚本正常通过。
 </details>
 
 <details>
@@ -181,3 +181,4 @@ ping -c 100 -i 0.01 -s 1472 192.168.1.1
 - 上游构建框架与内核源码：[orangepi-xunlong/orangepi-build](https://github.com/orangepi-xunlong/orangepi-build)、[orangepi-xunlong/linux-orangepi](https://github.com/orangepi-xunlong/linux-orangepi)
 - 社区问题追踪参考：`orangepi-xunlong/linux-orangepi#135`、`orangepi-xunlong/orangepi-build#323`
 - 本仓库为社区维护的补丁与自动化构建配置，与迅龙软件（Orange Pi 官方）无隶属关系，刷机与硬件寄存器修改请务必确认板卡版本并做好数据备份。
+- 最后，fku orangepi
