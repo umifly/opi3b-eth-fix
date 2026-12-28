@@ -142,6 +142,34 @@ jobs:
           git clone -b next --depth=1 https://github.com/orangepi-xunlong/orangepi-build.git "$RUNNER_TEMP/orangepi-build"
           touch "$RUNNER_TEMP/orangepi-build/.ignore_changes"
 
+      - name: Fix Upstream rk356x Bookworm Desktop Package Fetch
+        env:
+          BRANCH: ${{ inputs.branch }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          # 上游 orangepi-build/scripts/main.sh 中 rockchip-rk356x 漏掉了 bookworm，
+          # 导致构建 legacy + bookworm + xfce 桌面版时未拉取 rk35xx_packages 而在安装 libmali 时失败。
+          if [[ "$VARIANT" == "xfce" && "$BRANCH" == "legacy" ]]; then
+            MAIN_SH="$RUNNER_TEMP/orangepi-build/scripts/main.sh"
+            python3 - "$MAIN_SH" <<'PY'
+          import pathlib
+          import sys
+
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          old = '${BOARDFAMILY} == "rockchip-rk356x" && $RELEASE =~ bullseye|focal|jammy|raspi'
+          new = '${BOARDFAMILY} == "rockchip-rk356x" && $RELEASE =~ bullseye|bookworm|focal|jammy|raspi'
+          if old in s:
+              p.write_text(s.replace(old, new, 1), encoding="utf-8")
+              print("Patched scripts/main.sh: added bookworm to rockchip-rk356x rk35xx_packages fetch")
+          elif new in s:
+              print("scripts/main.sh already includes bookworm for rockchip-rk356x; skipping")
+          else:
+              print("WARNING: expected rockchip-rk356x line not found in scripts/main.sh", file=sys.stderr)
+          PY
+            grep -n 'rockchip-rk356x' "$MAIN_SH" || true
+          fi
+
       - name: Inject GMAC1 Kernel DTS Patch
         env:
           BRANCH: ${{ inputs.branch }}
