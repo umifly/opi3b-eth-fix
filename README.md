@@ -40,7 +40,7 @@
 - **纯内核设备树级修复**：通过覆写 `rk3566-orangepi-3b.dts` 实现引脚驱动强度提升与速率上限控制，不修改共享 `rk3568-pinctrl.dtsi`，不影响 `v2.1` 或其他 RK3566 板卡，不依赖 `/dev/mem` 或用户态后台服务。
 - **Server + XFCE 双版本并行构建**：GitHub Actions 通过 Matrix 在独立 Runner 上同时构建无桌面服务器版与 XFCE 桌面版，并自动附带 `SHA256SUMS.txt` 发布到 **GitHub Releases**。
 - **CI 内置 DTB 强校验**：编译完成后自动解包 `linux-dtb-*.deb`，用 `dtc` 反编译 `rk3566-orangepi-3b.dtb` 逐脚核验全部 6 根 TX 引脚的 `drive-strength = <0x05>` 以及 `max-speed` / `tx_delay` / `rx_delay`，杜绝静默产出未生效的镜像。
-- **兼容 5.10 & 6.6 双内核分支**：分别维护精准匹配 `orange-pi-5.10-rk35xx`（`legacy`）与 `orange-pi-6.6-rk35xx`（`current`）上下文的独立补丁。
+- **兼容 5.10 & 6.6 双内核分支**：分别维护精准匹配 `orange-pi-5.10-rk35xx`（`legacy`）与 `orange-pi-6.6-rk35xx`（`current`）上下文的独立补丁；其中 6.6 补丁还一并修复了上游遗漏的 `motorcomm,clk-out-frequency-hz = <125000000>;`（防止 6.6 主线 `motorcomm` 驱动关闭 YT8531 125MHz 时钟输出导致 GMAC1 无法收发包）。
 
 ---
 

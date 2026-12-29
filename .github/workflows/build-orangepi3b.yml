@@ -232,6 +232,7 @@ jobs:
 
       - name: Verify Compiled rk3566-orangepi-3b.dtb
         env:
+          BRANCH: ${{ inputs.branch }}
           ETH_PATCH_MODE: ${{ inputs.eth_patch_mode }}
         run: |
           DTB_DEB="$(find "$RUNNER_TEMP/orangepi-build/output/debs" -maxdepth 2 -name 'linux-dtb-*.deb' | head -n 1 || true)"
@@ -240,7 +241,7 @@ jobs:
             find "$RUNNER_TEMP/orangepi-build/output" -maxdepth 3 -ls || true
             exit 1
           fi
-          bash scripts/verify-dtb.sh "$DTB_DEB" "$ETH_PATCH_MODE"
+          bash scripts/verify-dtb.sh "$DTB_DEB" "$ETH_PATCH_MODE" "$BRANCH"
 
       - name: Stage Artifacts
         env:

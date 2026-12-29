@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # 校验编译产出的 rk3566-orangepi-3b.dtb 是否已正确合入 GMAC1 网口补丁
 # 用法：
-#   bash scripts/verify-dtb.sh <linux-dtb-*.deb 或 rk3566-orangepi-3b.dtb> <100m|1000m-tuned|none>
+#   bash scripts/verify-dtb.sh <linux-dtb-*.deb 或 rk3566-orangepi-3b.dtb> <100m|1000m-tuned|none> [legacy|current]
 
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  echo "用法: $0 <deb_or_dtb_path> <100m|1000m-tuned|none>" >&2
+  echo "用法: $0 <deb_or_dtb_path> <100m|1000m-tuned|none> [legacy|current]" >&2
   exit 1
 fi
 
 INPUT_PATH="$1"
 MODE="$2"
+BRANCH="${3:-legacy}"
 
 if [[ ! -f "$INPUT_PATH" ]]; then
   echo "错误：未找到输入文件: $INPUT_PATH" >&2
@@ -41,11 +42,11 @@ DTS_OUT="$TMPDIR_WORK/decompiled.dts"
 echo "正在反编译: $DTB_PATH"
 dtc -q -I dtb -O dts -o "$DTS_OUT" "$DTB_PATH"
 
-python3 - "$DTS_OUT" "$MODE" <<'PY'
+python3 - "$DTS_OUT" "$MODE" "$BRANCH" <<'PY'
 import re
 import sys
 
-dts_path, mode = sys.argv[1], sys.argv[2]
+dts_path, mode, branch = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(dts_path, "r", encoding="utf-8", errors="replace").read()
 
 
@@ -94,9 +95,16 @@ if not eth_block:
 tx_delay = parse_u32_prop(eth_block, "tx_delay")
 rx_delay = parse_u32_prop(eth_block, "rx_delay")
 max_speed = parse_u32_prop(eth_block, "max-speed")
+mdio_block = extract_block(eth_block, r"\bmdio\s*\{")
+phy_block = extract_block(mdio_block, r"\bphy@0\s*\{") if mdio_block else ""
+clk_out_hz = parse_u32_prop(phy_block, "motorcomm,clk-out-frequency-hz") if phy_block else None
+has_no_sleep = bool(re.search(r"\bmotorcomm,auto-sleep-disabled\s*;", phy_block)) if phy_block else False
+has_keep_pll = bool(re.search(r"\bmotorcomm,keep-pll-enabled\s*;", phy_block)) if phy_block else False
 print(f"ethernet@fe010000: tx_delay={hex(tx_delay) if tx_delay is not None else None}, "
       f"rx_delay={hex(rx_delay) if rx_delay is not None else None}, "
       f"max-speed={max_speed}")
+print(f"ethernet@fe010000/mdio/phy@0: clk-out-hz={clk_out_hz}, "
+      f"auto-sleep-disabled={has_no_sleep}, keep-pll-enabled={has_keep_pll}")
 
 # 3. 解析 3 个 GMAC1 TX 所在 pinctrl 组中的 6 根 TX 引脚
 # (group_node, bank, pin_idx, label)
@@ -162,11 +170,19 @@ elif mode == "none":
 else:
     errors.append(f"未知校验模式: {mode}")
 
+if branch == "current" and mode in ("100m", "1000m-tuned"):
+    if clk_out_hz != 125000000:
+        errors.append(f"6.6 (current) phy@0 motorcomm,clk-out-frequency-hz 期望 125000000，实际为 {clk_out_hz}")
+    if not has_no_sleep:
+        errors.append("6.6 (current) phy@0 缺少 motorcomm,auto-sleep-disabled;")
+    if not has_keep_pll:
+        errors.append("6.6 (current) phy@0 缺少 motorcomm,keep-pll-enabled;")
+
 if errors:
     print("DTB 校验失败：", file=sys.stderr)
     for err in errors:
         print(f"  - {err}", file=sys.stderr)
     sys.exit(1)
 
-print(f"PASS: rk3566-orangepi-3b.dtb 符合 mode={mode} 全部预期！")
+print(f"PASS: rk3566-orangepi-3b.dtb 符合 branch={branch}, mode={mode} 全部预期！")
 PY
